@@ -643,28 +643,32 @@ static void amd_publish(amd_vad_t *vad, amd_decision_t decision)
 }
 
 static amd_frame_classifier classify_frame(const switch_frame_t *f,
-										   const switch_codec_implementation_t *codec,
+										   uint32_t fallback_channels,
 										   const amd_settings_t *settings)
 {
-	int16_t *audio = f->data;
-	uint32_t score, count, j;
-	double energy;
-	int divisor;
+	const int16_t *audio = f->data;
+	uint32_t channels = f->channels ? f->channels : fallback_channels;
+	uint32_t sample_count;
+	uint64_t amplitude_sum = 0;
 
-	if (f->samples == 0 || f->datalen == 0) {
+	if (!audio || !channels) {
 		return SILENCE;
 	}
 
-	divisor = codec->actual_samples_per_second / 8000;
-
-	for (energy = 0, j = 0, count = 0; count < f->samples; count++) {
-		energy += abs(audio[j++]);
-		j += codec->number_of_channels;
+	/* Evaluate the first channel of each complete interleaved PCM sample. */
+	sample_count = f->datalen / sizeof(*audio) / channels;
+	if (sample_count > f->samples) {
+		sample_count = f->samples;
+	}
+	if (!sample_count) {
+		return SILENCE;
 	}
 
-	score = (uint32_t) (energy / (f->samples / divisor));
+	for (uint32_t i = 0; i < sample_count; i++) {
+		amplitude_sum += abs(audio[i * channels]);
+	}
 
-	if (score >= settings->silence_threshold) {
+	if (amplitude_sum / sample_count >= settings->silence_threshold) {
 		return VOICED;
 	}
 
@@ -900,7 +904,7 @@ static switch_bool_t amd_bug_callback(switch_media_bug_t *bug, void *user_data, 
 			break;
 		}
 
-		switch (classify_frame(read_frame, &read_impl, &abug->settings)) {
+		switch (classify_frame(read_frame, read_impl.number_of_channels, &abug->settings)) {
 		case SILENCE:
 			decision = amd_handle_silence_frame(&abug->vad);
 			break;
@@ -1384,7 +1388,7 @@ SWITCH_STANDARD_APP(amd_start_function)
 			}
 		}
 
-		switch (classify_frame(read_frame, &read_impl, settings)) {
+		switch (classify_frame(read_frame, raw_codec.implementation->number_of_channels, settings)) {
 		case SILENCE:
 			decision = amd_handle_silence_frame(&vad);
 			break;
